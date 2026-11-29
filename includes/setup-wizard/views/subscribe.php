@@ -1,9 +1,9 @@
 <?php
 /**
- * Newsletter opt-in section
+ * Newsletter subscribe section
  *
  * Rendered inside the welcome step, below the feature grid. The checkbox is
- * unticked by default: nothing is sent unless the administrator opts in.
+ * ticked by default; nothing is sent when the administrator unticks it.
  * Submitted when the user moves on with "Get Started" — see subscribeSubmit()
  * in the setup wizard script.
  */
@@ -27,8 +27,9 @@ if ( $current_user && is_email( $current_user->user_email ) ) {
 	$subscribe_email = get_option( 'admin_email' );
 }
 
-// Opt-in only: the box is ticked solely when the administrator opted in before.
-$subscribe_optin = 'yes' === get_option( 'bdtps_subscribe_optin' );
+// Ticked by default. Once the administrator moves on with the box unticked, it
+// stays unticked on later runs.
+$subscribe_optin = 'no' !== get_option( 'bdtps_subscribe_optin' );
 
 ?>
 
