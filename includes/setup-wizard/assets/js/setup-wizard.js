@@ -330,7 +330,7 @@
              * "Get Started".
              *
              * Fire and forget — the step change is never delayed and shows no
-             * status. The box is ticked by default and gates the subscription
+             * status. The box is unticked by default and gates the subscription
              * server side; an unticked box sends nothing to the newsletter list.
              */
             subscribeSubmit: function () {
