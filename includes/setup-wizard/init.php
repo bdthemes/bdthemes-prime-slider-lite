@@ -49,7 +49,7 @@ class Setup_Wizard {
 	}
 
 	/**
-	 * Newsletter list endpoint the welcome step's newsletter checkbox posts to.
+	 * Newsletter list endpoint the welcome step's opt-in posts to.
 	 */
 	const SUBSCRIBE_ENDPOINT = 'https://marketing.sigmative.com/newsletter/rui/lists/6a9943aacbe70/embedded-form-subscribe';
 
@@ -310,10 +310,10 @@ class Setup_Wizard {
 	}
 
 	/**
-	 * Handle the newsletter checkbox on the welcome step.
+	 * Handle the newsletter opt-in on the welcome step.
 	 *
-	 * Nothing is sent unless the box is ticked when the administrator moves on;
-	 * it is ticked by default. The choice is recorded either way so the
+	 * Opt-in only: nothing is sent unless the administrator ticked the box,
+	 * which is unticked by default. The choice is recorded either way so the
 	 * wizard can show it again on a re-run. Runs server side so the
 	 * cross-origin POST is not subject to CORS.
 	 */
@@ -330,7 +330,7 @@ class Setup_Wizard {
 		update_option( 'bdtps_subscribe_optin', $consent ? 'yes' : 'no' );
 
 		if ( ! $consent ) {
-			// Box unticked: the choice is stored and nothing leaves the site.
+			// No opt-in: the choice is stored and nothing leaves the site.
 			wp_send_json_success(
 				array(
 					'subscribed' => false,
