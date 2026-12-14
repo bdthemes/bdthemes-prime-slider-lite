@@ -7,7 +7,8 @@
  * same handler. Swiper resolves navigation/pagination selectors through a
  * helper that builds elements from any string holding "<", and writes some
  * string options into markup, so values that could carry markup are dropped.
- * Prime Slider and Prime Slider Pro both ship this; the first one loaded wins.
+ * Prime Slider and Prime Slider Pro both ship these, and the first copy loaded
+ * wins, except that a newer primeSliderSafeSwiperSettings replaces an older one.
  */
 (function (window) {
 
@@ -29,13 +30,28 @@
         };
     }
 
-    if (typeof window.primeSliderSafeSwiperSettings !== 'function') {
+    // Raise this whenever the rules below change. The two plugins update separately, so a
+    // newer copy has to replace an older one that the other plugin loaded first.
+    var SWIPER_SETTINGS_VERSION = 2;
+
+    if (typeof window.primeSliderSafeSwiperSettings !== 'function' ||
+        !(window.primeSliderSafeSwiperSettings.version >= SWIPER_SETTINGS_VERSION)) {
         /**
          * Swiper options read from widget markup: plain JSON values only, no string
          * that could carry markup, and none of the options Swiper turns into markup.
+         * The rules apply at every depth: Swiper also reads nested options, such as
+         * thumbs.swiper (a second slider) and breakpoints (merged into the options).
          */
-        window.primeSliderSafeSwiperSettings = function (settings) {
-            var DROPPED_KEYS = ['virtual', 'injectStyles', 'injectStylesUrls', 'on', 'modules', '__proto__', 'constructor', 'prototype'];
+        var safeSwiperSettings = function (settings) {
+            // Options that only work as functions, or that Swiper turns into markup or code.
+            var DROPPED_KEYS = [
+                'virtual', 'injectStyles', 'injectStylesUrls', 'on', 'modules',
+                'renderBullet', 'renderFraction', 'renderProgressbar', 'renderCustom',
+                'formatFractionCurrent', 'formatFractionTotal',
+                '__proto__', 'constructor', 'prototype'
+            ];
+            // Swiper writes bulletElement into markup as a tag name.
+            var TAG_NAME = /^[a-z][a-z0-9-]*$/i;
 
             var clean = function (value, depth) {
                 if (depth > 6) {
@@ -64,6 +80,9 @@
                             return;
                         }
                         var item = clean(value[key], depth + 1);
+                        if (key === 'bulletElement' && !(typeof item === 'string' && TAG_NAME.test(item))) {
+                            return;
+                        }
                         if (item !== undefined) {
                             out[key] = item;
                         }
@@ -78,14 +97,10 @@
                 out = {};
             }
 
-            // Swiper writes bulletElement into markup as a tag name.
-            if (out.pagination && typeof out.pagination === 'object' && 'bulletElement' in out.pagination &&
-                !/^[a-z][a-z0-9-]*$/i.test(String(out.pagination.bulletElement))) {
-                delete out.pagination.bulletElement;
-            }
-
             return out;
         };
+        safeSwiperSettings.version = SWIPER_SETTINGS_VERSION;
+        window.primeSliderSafeSwiperSettings = safeSwiperSettings;
     }
 
 }(window));
