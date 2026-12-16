@@ -2414,7 +2414,7 @@ class Blog extends Widget_Base {
                             <div class="bdt-meta-text">
                                 <span class="bdt-author bdt-text-capitalize">
                                     <strong><?php esc_html_e('Written by', 'bdthemes-prime-slider-lite'); ?></strong>
-                                    <a href="<?php echo esc_url(get_author_posts_url(get_the_author_meta('ID'))); ?>"><?php echo esc_html(get_the_author()); ?></a>
+                                    <a href="<?php echo esc_url(get_author_posts_url(get_the_author_meta('ID'))); ?>"><?php echo prime_slider_escape_shortcode_brackets(esc_html(get_the_author())); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped with esc_html(); brackets hex-encoded. ?></a>
                                 </span>
                             </div>
                         </div>

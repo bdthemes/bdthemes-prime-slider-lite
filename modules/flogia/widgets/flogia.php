@@ -1479,7 +1479,7 @@ class Flogia extends Widget_Base {
                                 <?php if ($settings['published_by'] == 'yes'): ?>
                                     <?php echo esc_html_x('Published by ', 'Frontend', 'bdthemes-prime-slider-lite'); ?>
                                 <?php endif;?>
-                                <a href="<?php echo esc_url(get_author_posts_url(get_the_author_meta('ID'))); ?>"><?php echo esc_attr(get_the_author()); ?></a>
+                                <a href="<?php echo esc_url(get_author_posts_url(get_the_author_meta('ID'))); ?>"><?php echo prime_slider_escape_shortcode_brackets(esc_attr(get_the_author())); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped with esc_attr(); brackets hex-encoded. ?></a>
                             </span>
                         </div>
                     </div>

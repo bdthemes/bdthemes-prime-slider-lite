@@ -676,3 +676,33 @@ if ( ! function_exists( 'prime_slider_window_open_handler' ) ) {
 		return 'window.open(' . wp_json_encode( $url, $flags ) . ', ' . wp_json_encode( $is_new ? '_blank' : '_self' ) . ')';
 	}
 }
+
+if ( ! function_exists( 'prime_slider_escape_shortcode_brackets' ) ) {
+	/**
+	 * Turn the square brackets in user-supplied text into HTML entities.
+	 *
+	 * Elementor output is part of the_content, and core runs do_shortcode() on it
+	 * afterwards. Text that its owner can change at any time, such as an author's
+	 * display name, is printed into that output, so it must not keep a literal [
+	 * or ]: it is shown as text and never read as a shortcode. The entities display
+	 * as the same characters, and esc_html()/esc_attr() leave them as they are.
+	 *
+	 * The references are hexadecimal on purpose. Every do_shortcode() pass ends by
+	 * turning &#91; and &#93; back into brackets, and Elementor's element cache
+	 * renders widgets inside such a pass, so decimal ones would be read in the next
+	 * pass. For the same reason brackets that arrive already written as decimal
+	 * references are converted too, zero-padded or without the semicolon.
+	 *
+	 * Call it after escaping, on text printed between tags.
+	 *
+	 * @param string $text Text from a user.
+	 * @return string
+	 */
+	function prime_slider_escape_shortcode_brackets( $text ) {
+		return (string) preg_replace(
+			[ '/\[|&#0*+91(?![0-9]);?/', '/\]|&#0*+93(?![0-9]);?/' ],
+			[ '&#x5B;', '&#x5D;' ],
+			(string) $text
+		);
+	}
+}
