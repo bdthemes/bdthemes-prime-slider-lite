@@ -1718,7 +1718,7 @@ class Storker extends Widget_Base {
         <div class="bdt-author-name-wrap">
             <span class="bdt-by"><?php echo esc_html__('By', 'bdthemes-prime-slider-lite') ?></span>
             <a class="bdt-author-name" href="<?php echo esc_url( get_author_posts_url( get_the_author_meta('ID') ) ); ?>">
-                <?php echo esc_html( get_the_author() ); ?>
+                <?php echo prime_slider_escape_shortcode_brackets( esc_html( get_the_author() ) ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped with esc_html(); brackets hex-encoded. ?>
             </a>
         </div>
         <?php
