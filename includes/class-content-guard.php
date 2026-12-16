@@ -33,6 +33,16 @@ if ( ! defined( 'ABSPATH' ) ) {
  *   comments whose author lacks `unfiltered_html`, so content stored before the
  *   guard existed cannot boot a component either.
  *
+ * Some markup reaches the page from data that is not markup to a browser, and the
+ * guard reads that data the way its reader does: the attributes of block
+ * delimiters (`<!-- wp:navigation-link {"label":"..."} /-->`), which dynamic blocks
+ * print; the `footnotes` post meta, which the Footnotes block prints; and the
+ * settings of Elementor dynamic tags, URL-encoded JSON whose before, after and
+ * fallback texts a tag prints. A dynamic tag on a Custom Attributes setting, and a
+ * dynamic key or value of an atomic element's attributes, is dropped instead: what
+ * it prints comes from fields the guard never sees, and a plain line such as
+ * `data-bdt-svg|src: ...` needs no markup to become an attribute.
+ *
  * Attributes are removed with WordPress's HTML tag processor, never rewritten with
  * a pattern: a pattern cannot tell where a browser considers an attribute value to
  * start and end, and getting that wrong turns inert text into a live attribute
@@ -74,10 +84,11 @@ final class Content_Guard {
 		// Elementor: the document data is stripped as it is written to the
 		// `_elementor_data` meta, after Elementor's own wp_kses_post() pass, so the
 		// guard sees the exact data that is stored. The early filter on the
-		// incoming data is kept as a first pass.
+		// incoming data is kept as a first pass. The `footnotes` meta, which the
+		// Footnotes block prints, is cleaned as it is written in the same way.
 		add_filter( 'elementor/document/save/data', [ __CLASS__, 'filter_elementor_save_data' ], 5 );
-		add_filter( 'update_post_metadata', [ __CLASS__, 'filter_elementor_meta_write' ], 10, 5 );
-		add_filter( 'add_post_metadata', [ __CLASS__, 'filter_elementor_meta_write' ], 10, 5 );
+		add_filter( 'update_post_metadata', [ __CLASS__, 'filter_meta_write' ], 10, 5 );
+		add_filter( 'add_post_metadata', [ __CLASS__, 'filter_meta_write' ], 10, 5 );
 
 		// Classic and block editor content and comments: after kses (priority 10),
 		// so the guard sees the markup kses actually stored. It never runs kses
@@ -100,6 +111,9 @@ final class Content_Guard {
 		add_filter( 'the_content', [ __CLASS__, 'filter_rendered_content' ], 7 );
 		add_filter( 'the_excerpt', [ __CLASS__, 'filter_rendered_content' ], 7 );
 		add_filter( 'comment_text', [ __CLASS__, 'filter_rendered_comment' ], 11, 2 );
+		// Footnotes stored before the guard cleaned them: the Footnotes block's own
+		// output, before any other `render_block` callback adds to it.
+		add_filter( 'render_block', [ __CLASS__, 'filter_rendered_footnotes' ], PHP_INT_MIN, 3 );
 	}
 
 	/**
@@ -165,10 +179,11 @@ final class Content_Guard {
 
 	/**
 	 * `update_post_metadata`, `add_post_metadata`: strip component attributes from
-	 * `_elementor_data` as it is written by a user without `unfiltered_html`. This
-	 * runs after sanitize_meta() (Elementor's wp_kses_post() pass for the REST API)
-	 * and after Document::save()'s own kses pass, on the exact JSON being stored, so
-	 * a REST `meta._elementor_data` write is covered as well as an editor save.
+	 * `_elementor_data` and from `footnotes` as they are written by a user without
+	 * `unfiltered_html`. This runs after sanitize_meta() (Elementor's wp_kses_post()
+	 * pass for the REST API, core's for footnotes) and after Document::save()'s own
+	 * kses pass, on the exact JSON being stored, so a REST `meta` write, an autosave
+	 * and a restored revision are covered as well as an editor save.
 	 *
 	 * @param mixed  $check      Short-circuit value, null to proceed.
 	 * @param int    $object_id  Post ID (a revision's own ID for autosaves).
@@ -177,18 +192,19 @@ final class Content_Guard {
 	 * @param mixed  $extra      `$prev_value` for an update, `$unique` for an add.
 	 * @return mixed
 	 */
-	public static function filter_elementor_meta_write( $check, $object_id, $meta_key, $meta_value, $extra = null ) {
+	public static function filter_meta_write( $check, $object_id, $meta_key, $meta_value, $extra = null ) {
 		static $writing = false;
 
-		if ( $writing || '_elementor_data' !== $meta_key || null !== $check || self::current_user_is_trusted() ) {
+		if ( $writing || null !== $check || ! in_array( $meta_key, [ '_elementor_data', 'footnotes' ], true ) || self::current_user_is_trusted() ) {
 			return $check;
 		}
 
 		$json = is_string( $meta_value ) ? $meta_value : wp_json_encode( $meta_value );
 
-		// JSON may spell a letter as b, so only a value with neither the plain
-		// text nor an escape can be skipped without decoding it.
-		if ( ! is_string( $json ) || ( ! self::may_hold_removable_attribute( $json ) && false === strpos( $json, '\\u' ) ) ) {
+		// JSON may spell a letter as a \u escape and a dynamic tag's settings are
+		// URL-encoded, while dynamic tags on attributes go whatever they hold, so
+		// only a value with none of those can be skipped without decoding it.
+		if ( ! is_string( $json ) || ( ! self::may_hold_removable_attribute( $json ) && false === strpos( $json, '\\u' ) && false === stripos( $json, 'elementor-tag' ) && false === stripos( $json, 'dynamic' ) ) ) {
 			return $check;
 		}
 
@@ -198,7 +214,7 @@ final class Content_Guard {
 			return $check;
 		}
 
-		$stripped = self::strip_elementor_data( $data );
+		$stripped = '_elementor_data' === $meta_key ? self::strip_elementor_data( $data ) : self::strip_printed_values( $data );
 
 		if ( $stripped === $data ) {
 			return $check;
@@ -302,9 +318,37 @@ final class Content_Guard {
 	}
 
 	/**
+	 * `render_block`, before every other callback: strip component attributes from
+	 * the Footnotes block's output when the post whose footnotes it prints was written
+	 * by a user without `unfiltered_html`, for footnotes stored before the guard
+	 * cleaned that meta. The block's own markup never carries one, and nothing a
+	 * plugin adds to the block has been added yet.
+	 *
+	 * @param mixed          $content  Rendered block.
+	 * @param array          $block    Parsed block.
+	 * @param \WP_Block|null $instance Block instance.
+	 * @return mixed
+	 */
+	public static function filter_rendered_footnotes( $content, $block = [], $instance = null ) {
+		if ( ! is_array( $block ) || 'core/footnotes' !== ( $block['blockName'] ?? null ) || ! $instance instanceof \WP_Block || empty( $instance->context['postId'] ) ) {
+			return $content;
+		}
+
+		$post = get_post( (int) $instance->context['postId'] );
+
+		if ( ! $post instanceof \WP_Post || self::user_is_trusted( $post->post_author ) ) {
+			return $content;
+		}
+
+		return self::strip_from_value( $content );
+	}
+
+	/**
 	 * Strip component attributes from Elementor data: from every markup string, from
-	 * the `key|value` Custom Attributes settings, and from the attributes of atomic
-	 * elements (Elementor 4), whose names are stored as plain strings.
+	 * the `key|value` Custom Attributes settings, from the settings of dynamic tags
+	 * (see strip_dynamic_settings()) and of atomic elements' dynamic props, and from
+	 * the attributes of atomic elements (Elementor 4), whose names are stored as plain
+	 * strings.
 	 *
 	 * @param mixed $data      Elementor data (elements, settings or a single value).
 	 * @param bool  $normalize Run wp_kses_post() on markup strings first.
@@ -312,8 +356,16 @@ final class Content_Guard {
 	 */
 	public static function strip_elementor_data( $data, $normalize = false ) {
 		if ( is_array( $data ) ) {
+			// An atomic element's dynamic prop (Elementor 4): its tag prints the
+			// settings through wp_kses_post(), like a dynamic tag's.
+			if ( 'dynamic' === ( $data['$$type'] ?? null ) ) {
+				return self::strip_printed_values( $data );
+			}
+
 			foreach ( $data as $key => $value ) {
-				if ( is_string( $key ) && is_string( $value ) && self::is_custom_attributes_setting( $key ) ) {
+				if ( '__dynamic__' === $key && is_array( $value ) ) {
+					$data[ $key ] = self::strip_dynamic_settings( $value, $normalize );
+				} elseif ( is_string( $key ) && is_string( $value ) && self::is_custom_attributes_setting( $key ) ) {
 					$data[ $key ] = self::strip_custom_attributes( $value, 'custom_attributes' === $key ? ',' : "\n" );
 				} else {
 					$data[ $key ] = self::strip_elementor_data( $value, $normalize );
@@ -332,6 +384,105 @@ final class Content_Guard {
 		}
 
 		return $normalize ? self::normalize_and_strip( $data ) : self::strip_from_value( $data );
+	}
+
+	/**
+	 * Clean an element's dynamic settings (`__dynamic__`): for each setting, the tag
+	 * text Elementor renders in its place, `[elementor-tag id=".." name=".."
+	 * settings=".."]`, whose settings are URL-encoded JSON.
+	 *
+	 * A tag prints its before, after and fallback texts next to what it reads, and the
+	 * URL encoding keeps those texts, down to any letter of them, out of sight of a
+	 * walk over the raw string. So each tag's settings are decoded the way Elementor
+	 * decodes them, cleaned as printed markup (see strip_printed_markup()) and encoded
+	 * again only if that changed them; the text around the tags is then cleaned as
+	 * markup.
+	 *
+	 * A tag on a Custom Attributes setting is dropped, which leaves the setting's own
+	 * text to be read: what such a tag prints is read as `key|value` pairs, and the
+	 * fields it reads (a post title, a custom field) can hold such a pair without any
+	 * markup.
+	 *
+	 * @param array $dynamic   Setting name => tag text.
+	 * @param bool  $normalize Run wp_kses_post() on markup strings first.
+	 * @return array
+	 */
+	private static function strip_dynamic_settings( array $dynamic, $normalize ) {
+		foreach ( $dynamic as $setting => $text ) {
+			if ( is_string( $setting ) && self::is_custom_attributes_setting( $setting ) ) {
+				unset( $dynamic[ $setting ] );
+				continue;
+			}
+
+			if ( is_string( $text ) ) {
+				$text = self::strip_dynamic_tags( $text );
+			}
+
+			$dynamic[ $setting ] = self::strip_elementor_data( $text, $normalize );
+		}
+
+		return $dynamic;
+	}
+
+	/**
+	 * Clean the settings of the dynamic tags in a tag text. Elementor finds each tag
+	 * with /\[elementor-tag.+?(?=\])\]/ and reads its settings from it, except for a
+	 * setting that returns an object (an image, a gallery), where it reads the whole
+	 * text as one tag; both readings are cleaned.
+	 *
+	 * @param string $text Tag text.
+	 * @return string
+	 */
+	private static function strip_dynamic_tags( $text ) {
+		if ( false === strpos( $text, 'settings="' ) ) {
+			return $text;
+		}
+
+		$cleaned = preg_replace_callback(
+			'/\[elementor-tag.+?(?=\])\]/',
+			function ( $tag ) {
+				return self::strip_dynamic_tag( $tag[0] );
+			},
+			$text
+		);
+
+		return self::strip_dynamic_tag( is_string( $cleaned ) ? $cleaned : $text );
+	}
+
+	/**
+	 * Clean the settings that Manager::tag_text_to_tag_data() reads from a text: from
+	 * the first `settings="` to the next `"]`, URL-decoded and read as JSON. They are
+	 * encoded again with rawurlencode(), which both that decoder and the editor's
+	 * decodeURIComponent() read back exactly.
+	 *
+	 * @param string $tag Tag text.
+	 * @return string
+	 */
+	private static function strip_dynamic_tag( $tag ) {
+		if ( ! preg_match( '/settings="(.*?(?="]))/', $tag, $match, PREG_OFFSET_CAPTURE ) ) {
+			return $tag;
+		}
+
+		$settings = json_decode( urldecode( $match[1][0] ), true );
+
+		if ( ! is_array( $settings ) ) {
+			return $tag;
+		}
+
+		$stripped = self::strip_printed_values( $settings );
+
+		if ( $stripped === $settings ) {
+			return $tag;
+		}
+
+		$encoded = wp_json_encode( $stripped, JSON_FORCE_OBJECT );
+
+		// Never expected; settings that cannot be encoded again are emptied, not kept.
+		if ( ! is_string( $encoded ) ) {
+			$encoded = '{}';
+		}
+
+		return substr_replace( $tag, rawurlencode( $encoded ), $match[1][1], strlen( $match[1][0] ) );
 	}
 
 	/**
@@ -602,8 +753,10 @@ final class Content_Guard {
 	 * `"` that closes the attribute; Elementor 4.4.1 and later refuse anything else
 	 * on save, but items stored earlier are still printed. So an item goes when its
 	 * key is not such a name or is a removable one, or when its value holds a `"`.
-	 * Every other item is then printed as exactly one attribute, its own, whatever
-	 * its value says.
+	 * A key or value that is not plain text, such as a dynamic tag, is resolved only
+	 * when the element is printed, from fields the guard never sees, so an item with
+	 * one goes too. Every other item is then printed as exactly one attribute, its
+	 * own, whatever its value says.
 	 *
 	 * @param array $prop Any array; only an attributes prop is changed.
 	 * @return array
@@ -617,12 +770,13 @@ final class Content_Guard {
 		$removed = false;
 
 		foreach ( $prop['value'] as $item ) {
-			$name  = is_array( $item ) && isset( $item['value']['key'] ) ? $item['value']['key'] : null;
-			$name  = is_array( $name ) ? ( $name['value'] ?? null ) : $name;
-			$value = is_array( $item ) && isset( $item['value']['value'] ) ? $item['value']['value'] : null;
-			$value = is_array( $value ) ? ( $value['value'] ?? null ) : $value;
+			$key_prop   = is_array( $item ) && isset( $item['value']['key'] ) ? $item['value']['key'] : null;
+			$value_prop = is_array( $item ) && isset( $item['value']['value'] ) ? $item['value']['value'] : null;
+			$name       = is_array( $key_prop ) ? ( $key_prop['value'] ?? null ) : $key_prop;
+			$value      = is_array( $value_prop ) ? ( $value_prop['value'] ?? null ) : $value_prop;
 
 			if (
+				! self::is_plain_text_prop( $key_prop ) || ! self::is_plain_text_prop( $value_prop ) ||
 				( is_string( $name ) && ( ! preg_match( '/^[a-zA-Z0-9_-]+$/D', $name ) || self::is_removable_attribute( $name ) ) ) ||
 				( is_string( $value ) && false !== strpos( $value, '"' ) )
 			) {
@@ -638,6 +792,17 @@ final class Content_Guard {
 		}
 
 		return $prop;
+	}
+
+	/**
+	 * Whether an atomic prop is plain text: a scalar, or a `string` prop holding one,
+	 * as opposed to a dynamic tag or another prop resolved when the element renders.
+	 *
+	 * @param mixed $prop Prop.
+	 * @return bool
+	 */
+	private static function is_plain_text_prop( $prop ) {
+		return ! is_array( $prop ) || ( 'string' === ( $prop['$$type'] ?? null ) && ! is_array( $prop['value'] ?? null ) );
 	}
 
 	/**
@@ -702,11 +867,20 @@ final class Content_Guard {
 	 * Without the HTML API (WordPress < 6.5, below this plugin's minimum) every
 	 * such name is renamed.
 	 *
+	 * Block delimiters are comments to a browser, so first the markup they hold in
+	 * their attributes is cleaned (see strip_block_attributes()).
+	 *
 	 * @param string $html Markup.
 	 * @return string
 	 */
 	public static function strip_component_attributes( $html ) {
-		if ( ! is_string( $html ) || ! self::may_hold_removable_markup( $html ) ) {
+		if ( ! is_string( $html ) ) {
+			return $html;
+		}
+
+		$html = self::strip_block_attributes( $html );
+
+		if ( ! self::may_hold_removable_markup( $html ) ) {
 			return $html;
 		}
 
@@ -725,6 +899,139 @@ final class Content_Guard {
 		}
 
 		return null === $unsafe_from ? $html : self::neutralize_removable_names( $html, $unsafe_from );
+	}
+
+	/**
+	 * Clean the attributes of the block delimiters in a piece of markup.
+	 *
+	 * do_blocks() hands a delimiter's attributes to its block, and dynamic blocks
+	 * print strings among them as markup: a navigation link's or a search block's
+	 * label, a read-more text, a term list's prefix, whatever a plugin's block prints.
+	 * The kses pass WordPress runs on those strings keeps `data-*` attributes, and to
+	 * the tag walk the delimiter is only a comment. So the delimiters are read with
+	 * WordPress's own block parser, which also decodes every JSON escape, each string
+	 * among their attributes is cleaned with strip_printed_values(), and a delimiter
+	 * whose attributes changed is written again with serialize_block_attributes().
+	 * Every other byte is left as it is.
+	 *
+	 * @param string $html Markup.
+	 * @return string
+	 */
+	private static function strip_block_attributes( $html ) {
+		if ( false === strpos( $html, '<!--' ) || false === strpos( $html, 'wp:' ) || ! class_exists( '\WP_Block_Parser' ) || ! function_exists( 'serialize_block_attributes' ) ) {
+			return $html;
+		}
+
+		$parser           = new \WP_Block_Parser();
+		$parser->document = $html;
+		$parser->offset   = 0;
+		$cleaned          = '';
+		$copied           = 0;
+
+		while ( true ) {
+			list( $type, $name, $attrs, $start, $length ) = $parser->next_token();
+
+			if ( 'no-more-tokens' === $type ) {
+				break;
+			}
+
+			$parser->offset = $start + $length;
+
+			if ( 'block-closer' === $type || ! is_array( $attrs ) || ! $attrs ) {
+				continue;
+			}
+
+			$token = substr( $html, $start, $length );
+
+			// JSON may spell a letter as a \u escape, so only a delimiter with
+			// neither the plain text nor an escape can be skipped unread.
+			if ( ! self::may_hold_removable_attribute( $token ) && false === strpos( $token, '\\u' ) ) {
+				continue;
+			}
+
+			$stripped = self::strip_printed_values( $attrs );
+
+			if ( $stripped === $attrs ) {
+				continue;
+			}
+
+			// An object even when the keys are 0, 1, ...: a JSON list is no delimiter.
+			$cleaned .= substr( $html, $copied, $start - $copied ) . sprintf(
+				'<!-- wp:%s %s %s-->',
+				strip_core_block_namespace( $name ),
+				serialize_block_attributes( (object) $stripped ),
+				'void-block' === $type ? '/' : ''
+			);
+			$copied   = $start + $length;
+		}
+
+		return $copied ? $cleaned . substr( $html, $copied ) : $html;
+	}
+
+	/**
+	 * Apply strip_printed_markup() to every string in a value, at any depth.
+	 *
+	 * @param mixed $value Any value.
+	 * @return mixed
+	 */
+	private static function strip_printed_values( $value ) {
+		if ( is_array( $value ) ) {
+			foreach ( $value as $key => $item ) {
+				$value[ $key ] = self::strip_printed_values( $item );
+			}
+
+			return $value;
+		}
+
+		return self::strip_printed_markup( $value );
+	}
+
+	/**
+	 * Strip component attributes from a string that is printed as markup, either as
+	 * it is or through wp_kses_post(): a block attribute, a footnote, a dynamic tag's
+	 * before, after and fallback texts.
+	 *
+	 * kses rebuilds the tags it reads, and it reads as a tag some text that a browser
+	 * reads as text (`< b data-bdt-x=1>` becomes `<b data-bdt-x="1">`); kses is not
+	 * stable on its own output either (a comment it rebuilt can come apart in the next
+	 * pass). So the string is judged both as it is and as kses prints it, and each
+	 * reading that holds a removable attribute is replaced by that reading with the
+	 * attributes stripped, until both readings of the result hold none. A string
+	 * whose readings hold none from the start is returned as it is.
+	 *
+	 * @param mixed $value Any value; only strings holding markup are changed.
+	 * @return mixed
+	 */
+	private static function strip_printed_markup( $value ) {
+		if ( ! is_string( $value ) || false === strpos( $value, '<' ) || ! self::may_hold_removable_attribute( $value ) ) {
+			return $value;
+		}
+
+		$printed = $value;
+
+		for ( $pass = 0; $pass < 6; $pass++ ) {
+			$stripped = self::strip_component_attributes( $printed );
+
+			if ( $stripped !== $printed ) {
+				$printed = $stripped;
+				continue;
+			}
+
+			$normalized = wp_kses_post( $printed );
+			$stripped   = self::strip_component_attributes( $normalized );
+
+			if ( $stripped === $normalized ) {
+				return $printed;
+			}
+
+			$printed = $stripped;
+		}
+
+		// Never expected: readings that keep changing are left no removable name at
+		// all, whatever reads them, by a letter before each.
+		$renamed = preg_replace( '~bdt-|attrs|sources~i', 'x$0', $printed );
+
+		return is_string( $renamed ) ? $renamed : str_replace( '<', '&lt;', $printed );
 	}
 
 	/**
