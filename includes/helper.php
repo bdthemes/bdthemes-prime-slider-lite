@@ -690,8 +690,9 @@ if ( ! function_exists( 'prime_slider_escape_shortcode_brackets' ) ) {
 	 * The references are hexadecimal on purpose. Every do_shortcode() pass ends by
 	 * turning &#91; and &#93; back into brackets, and Elementor's element cache
 	 * renders widgets inside such a pass, so decimal ones would be read in the next
-	 * pass. For the same reason brackets that arrive already written as decimal
-	 * references are converted too, zero-padded or without the semicolon.
+	 * pass. For the same reason brackets that arrive already written as references
+	 * are converted too: decimal or hexadecimal, zero-padded, in either case, or
+	 * without the semicolon.
 	 *
 	 * Call it after escaping, on text printed between tags.
 	 *
@@ -700,7 +701,10 @@ if ( ! function_exists( 'prime_slider_escape_shortcode_brackets' ) ) {
 	 */
 	function prime_slider_escape_shortcode_brackets( $text ) {
 		return (string) preg_replace(
-			[ '/\[|&#0*+91(?![0-9]);?/', '/\]|&#0*+93(?![0-9]);?/' ],
+			[
+				'/\[|&#(?:0*+91(?![0-9])|[xX]0*+5[bB](?![0-9a-fA-F]));?/',
+				'/\]|&#(?:0*+93(?![0-9])|[xX]0*+5[dD](?![0-9a-fA-F]));?/',
+			],
 			[ '&#x5B;', '&#x5D;' ],
 			(string) $text
 		);
