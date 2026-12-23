@@ -20,7 +20,10 @@ if ( ! defined( 'ABSPATH' ) ) {
  * post, submit it for review, and have the component run when an administrator
  * opens the post on a page that loads the bundle. Elementor also prints link and
  * element "Custom Attributes" (`data-bdt-svg|src: ...`) as real attributes, and
- * that text holds no markup at all.
+ * that text holds no markup at all. An Interactivity API directive can write such
+ * an attribute too: WordPress turns `data-wp-bind--data-bdt-notification` into a
+ * real `data-bdt-notification` attribute, on the server and in the browser, so a
+ * directive counts as the attribute its suffix names.
  *
  * The guard removes those attributes from the markup that is stored:
  *
@@ -43,8 +46,8 @@ if ( ! defined( 'ABSPATH' ) ) {
  *
  * Users with `unfiltered_html` are trusted by WordPress to write any HTML and are
  * left alone. The bundle itself also refuses SVG sources from other origins and
- * drops scripts, frames, event handlers and script URLs from every fragment it
- * parses.
+ * drops scripts, frames, templates, event handlers and script URLs from every
+ * fragment it parses.
  */
 final class Content_Guard {
 
@@ -58,9 +61,11 @@ final class Content_Guard {
 	 * `attrs` and `sources` only matter with a value (an empty one gives UIkit
 	 * nothing to apply), so they count only when an `=` follows; the words alone,
 	 * as in "the sources of", are prose. A `bdt-` name boots its component even
-	 * without a value, so it always counts.
+	 * without a value, so it always counts. Each may also be the suffix of an
+	 * Interactivity API directive (`data-wp-bind--data-bdt-svg`), optionally followed
+	 * by the directive's `---` unique ID; see target_attribute_name().
 	 */
-	const REMOVABLE_NAME_PATTERN = '~(?<=[\t\n\f\r /"\'])(?:data-)?(?:bdt-|(?:attrs|sources)(?=[\t\n\f\r ]*=))~i';
+	const REMOVABLE_NAME_PATTERN = '~(?<=[\t\n\f\r /"\'])(?:data-wp-[a-z0-9_-]*?--)?(?:data-)?(?:bdt-|(?:attrs|sources)(?=(?:---[a-z0-9_-]*)?[\t\n\f\r ]*=))~i';
 
 	/**
 	 * Markup from which the tag processor and a browser may stop reading the same
@@ -837,7 +842,7 @@ final class Content_Guard {
 		}
 
 		return ( false !== stripos( $html, 'attrs' ) || false !== stripos( $html, 'sources' ) )
-			&& 1 === preg_match( '~(?:attrs|sources)[\t\n\f\r ]*=~i', $html );
+			&& 1 === preg_match( '~(?:attrs|sources)(?:---[a-z0-9_-]*)?[\t\n\f\r ]*=~i', $html );
 	}
 
 	/**
@@ -845,7 +850,8 @@ final class Content_Guard {
 	 * component attribute, UIkit's generic `attrs` carrier, whose value the
 	 * lightbox applies as arbitrary attributes, or the lightbox's `sources` item
 	 * option, whose objects become <source> attributes. None of them is ever
-	 * emitted by a widget into content that passes through these filters.
+	 * emitted by a widget into content that passes through these filters. A
+	 * directive that would write one of them counts as well.
 	 *
 	 * @param string $name Attribute name.
 	 * @return bool
@@ -855,7 +861,7 @@ final class Content_Guard {
 			return true;
 		}
 
-		$name = strtolower( (string) $name );
+		$name = self::target_attribute_name( $name );
 
 		if ( 0 === strpos( $name, 'data-' ) ) {
 			$name = substr( $name, 5 );
@@ -868,18 +874,59 @@ final class Content_Guard {
 	 * Whether an attribute name boots a UIkit component.
 	 *
 	 * UIkit drops a leading `data-` and then matches the `bdt-` prefix, so both
-	 * forms count. Compared case-insensitively, as HTML attribute names are.
+	 * forms count. Compared case-insensitively, as HTML attribute names are. A
+	 * directive that would write such an attribute counts too.
 	 *
 	 * @param string $name Attribute name.
 	 * @return bool
 	 */
 	public static function is_component_attribute( $name ) {
-		$name = strtolower( (string) $name );
+		$name = self::target_attribute_name( $name );
 
 		if ( 0 === strpos( $name, 'data-' ) ) {
 			$name = substr( $name, 5 );
 		}
 
 		return 0 === strpos( $name, 'bdt-' );
+	}
+
+	/**
+	 * The attribute an attribute name ends up as, lower-cased.
+	 *
+	 * An Interactivity API directive, `data-wp-<name>--<suffix>`, can write the
+	 * attribute its suffix names: WordPress turns `data-wp-bind--data-bdt-svg` into
+	 * a real `data-bdt-svg` attribute when it renders a block, and its script does
+	 * the same in the browser. A directive therefore stands for its suffix, without
+	 * the `---<id>` that may follow it. A suffix can itself be a directive, which a
+	 * binding would write, so this repeats. Any other name stands for itself.
+	 *
+	 * @param string $name Attribute name.
+	 * @return string
+	 */
+	private static function target_attribute_name( $name ) {
+		$name = strtolower( (string) $name );
+
+		while ( 0 === strpos( $name, 'data-wp-' ) ) {
+			$separator = strpos( $name, '--', 8 );
+
+			if ( false === $separator ) {
+				break;
+			}
+
+			$suffix    = (string) substr( $name, $separator + 2 );
+			$unique_id = strpos( $suffix, '---' );
+
+			if ( false !== $unique_id ) {
+				$suffix = (string) substr( $suffix, 0, $unique_id );
+			}
+
+			if ( '' === $suffix ) {
+				break;
+			}
+
+			$name = $suffix;
+		}
+
+		return $name;
 	}
 }
